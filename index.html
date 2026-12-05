@@ -1,0 +1,998 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Family Command Center — Surface Pro Touch & Voice Dashboard</title>
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Google Fonts: Inter & JetBrains Mono for crisp tabular numbers -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet" />
+  <!-- Google Identity Services (Live Google Calendar & Tasks OAuth Sync) -->
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
+
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'system-ui', '-apple-system', 'sans-serif'],
+            mono: ['JetBrains Mono', 'monospace'],
+          },
+          colors: {
+            night: {
+              bg: '#0B0F17',
+              card: '#111827',
+              cardAlt: '#161F30',
+              border: '#1F2937',
+              text: '#E5E7EB',
+              muted: '#9CA3AF',
+            }
+          }
+        }
+      }
+    };
+  </script>
+
+  <style>
+    /* Full-viewport kiosk display locked strictly to 100vh/100vw with zero scrolling */
+    html, body {
+      height: 100vh;
+      width: 100vw;
+      overflow: hidden;
+      user-select: none;
+      -webkit-tap-highlight-color: transparent;
+      -webkit-font-smoothing: antialiased;
+      touch-action: manipulation;
+    }
+
+    /* Smooth theme & ambient dimming transitions */
+    body, .theme-card, .theme-subcard, .theme-border {
+      transition: background-color 0.7s ease, color 0.7s ease, border-color 0.7s ease, opacity 0.7s ease;
+    }
+
+    /* Full word-wrap helper for all event titles across Today & 14-Day/Month views */
+    .event-title-wrap {
+      white-space: normal;
+      word-break: break-word;
+      overflow-wrap: anywhere;
+      overflow: visible;
+    }
+
+    /* Late-night ambient dimmer overlay */
+    #late-night-dimmer {
+      pointer-events: none;
+      transition: opacity 0.9s ease;
+    }
+
+    /* Pulse ring for active voice listening */
+    @keyframes voicePulse {
+      0%, 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.55); }
+      50% { box-shadow: 0 0 0 10px rgba(239, 68, 68, 0); }
+    }
+    .voice-listening {
+      animation: voicePulse 1.5s infinite;
+    }
+  </style>
+</head>
+<body class="bg-slate-100 text-slate-900 dark:bg-night-bg dark:text-night-text flex flex-col p-3 xl:p-4 gap-3 overflow-hidden">
+
+  <!-- Late-Night Ambient Dimmer Overlay (brightens automatically on touch or optional camera motion) -->
+  <div id="late-night-dimmer" class="fixed inset-0 bg-black opacity-0 z-30"></div>
+
+  <!-- Hidden Video/Canvas Elements for Optional Front-Camera Motion Wake -->
+  <video id="motion-video" class="hidden" playsinline muted></video>
+  <canvas id="motion-canvas" width="48" height="36" class="hidden"></canvas>
+
+  <!-- Main 2-Column Asymmetric Layout (34% Left / 66% Right) -->
+  <main class="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-3 min-h-0 overflow-hidden">
+
+    <!-- ==================== LEFT COLUMN (34% -> 4 of 12 cols) ==================== -->
+    <section class="lg:col-span-4 flex flex-col gap-3 min-h-0 overflow-hidden">
+
+      <!-- 1. CLOCK, DATE & 3-DAY WEATHER CARD -->
+      <div class="theme-card bg-white dark:bg-night-card rounded-2xl border border-slate-200/80 dark:border-night-border shadow-sm p-3 xl:p-3.5 flex flex-col justify-between shrink-0">
+        <!-- Top Row: Live Digital Clock + Current Weather -->
+        <div class="flex items-start justify-between gap-2">
+          <div>
+            <div class="flex items-baseline gap-1.5">
+              <span id="clock-time" class="font-mono text-3xl xl:text-5xl font-bold tracking-tight text-slate-900 dark:text-white">--:--</span>
+              <span id="clock-ampm" class="text-sm xl:text-lg font-bold text-slate-400 dark:text-slate-500 uppercase">--</span>
+            </div>
+            <p id="clock-date" class="text-xs xl:text-sm font-semibold text-slate-600 dark:text-slate-300 mt-0.5">Loading date...</p>
+          </div>
+
+          <!-- Current Temp & Condition -->
+          <div class="text-right flex items-center gap-2">
+            <div id="current-weather-icon" class="w-10 h-10 xl:w-11 xl:h-11 flex items-center justify-center rounded-2xl bg-sky-50 dark:bg-slate-800/80 text-sky-600 dark:text-sky-400 shrink-0">
+              <!-- Weather SVG injected via JS -->
+            </div>
+            <div>
+              <div class="flex items-start justify-end">
+                <span id="current-temp" class="font-mono text-2xl xl:text-4xl font-bold text-slate-900 dark:text-white">--°</span>
+              </div>
+              <p id="current-condition" class="text-xs font-semibold text-slate-600 dark:text-slate-300 leading-tight">Fetching...</p>
+              <p id="current-feels" class="text-[11px] text-slate-400 dark:text-slate-400">Feels --°</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- Divider -->
+        <div class="h-px bg-slate-100 dark:bg-slate-800 my-2"></div>
+
+        <!-- 3-Day Forecast Strip -->
+        <div id="forecast-3day" class="grid grid-cols-3 gap-1.5">
+          <div class="theme-subcard bg-slate-50 dark:bg-night-cardAlt rounded-xl p-1.5 text-center animate-pulse h-14"></div>
+          <div class="theme-subcard bg-slate-50 dark:bg-night-cardAlt rounded-xl p-1.5 text-center animate-pulse h-14"></div>
+          <div class="theme-subcard bg-slate-50 dark:bg-night-cardAlt rounded-xl p-1.5 text-center animate-pulse h-14"></div>
+        </div>
+      </div>
+
+      <!-- 2. TODAY'S DETAILED AGENDA CARD (Touch-inspectable, full word-wrap) -->
+      <div class="theme-card bg-white dark:bg-night-card rounded-2xl border border-slate-200/80 dark:border-night-border shadow-sm p-3 xl:p-3.5 flex flex-col flex-1 min-h-0 overflow-hidden">
+        <div class="flex items-center justify-between mb-2 shrink-0">
+          <div class="flex items-center gap-2">
+            <span class="w-2.5 h-2.5 rounded-full bg-blue-600 dark:bg-blue-400"></span>
+            <h2 class="text-sm xl:text-base font-bold tracking-tight text-slate-900 dark:text-white">Today's Schedule</h2>
+          </div>
+          <div class="flex items-center gap-1.5">
+            <span id="today-event-count" class="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+              0 Events
+            </span>
+            <button type="button" onclick="openQuickAddModal('event')" title="Add Event" class="px-2 py-0.5 rounded-lg bg-blue-50 hover:bg-blue-100 active:scale-95 dark:bg-blue-950/70 dark:hover:bg-blue-900/70 text-blue-700 dark:text-blue-300 text-xs font-bold border border-blue-200/70 dark:border-blue-800/60 transition">
+              + Event
+            </button>
+          </div>
+        </div>
+
+        <!-- Non-scrolling Agenda List -->
+        <div id="today-agenda-list" class="flex-1 flex flex-col justify-start gap-1.5 min-h-0 overflow-hidden">
+          <!-- Agenda items injected via JS -->
+        </div>
+      </div>
+
+      <!-- 3. GOOGLE TASKS / FAMILY TO-DO LIST CARD (Touch to check/uncheck + Quick Add) -->
+      <div class="theme-card bg-white dark:bg-night-card rounded-2xl border border-slate-200/80 dark:border-night-border shadow-sm p-3 xl:p-3.5 flex flex-col shrink-0 overflow-hidden">
+        <div class="flex items-center justify-between mb-2 shrink-0">
+          <div class="flex items-center gap-2">
+            <div class="w-5 h-5 rounded-md bg-indigo-50 dark:bg-indigo-950/80 text-indigo-600 dark:text-indigo-400 flex items-center justify-center">
+              <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" />
+              </svg>
+            </div>
+            <h2 class="text-sm xl:text-base font-bold tracking-tight text-slate-900 dark:text-white">Family To-Do</h2>
+            <span id="tasks-source-label" class="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400">Google Tasks</span>
+          </div>
+          <button type="button" onclick="openQuickAddModal('task')" class="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 active:scale-95 dark:bg-indigo-950/70 dark:hover:bg-indigo-900/70 text-indigo-700 dark:text-indigo-300 text-xs font-bold border border-indigo-200/70 dark:border-indigo-800/60 transition">
+            + Task
+          </button>
+        </div>
+
+        <!-- Touch-Interactive Task Items Container -->
+        <div id="tasks-list" class="flex flex-col gap-1.5 overflow-hidden">
+          <!-- Tasks injected via JS -->
+        </div>
+      </div>
+
+    </section>
+
+    <!-- ==================== RIGHT COLUMN (66% -> 8 of 12 cols) ==================== -->
+    <section class="lg:col-span-8 flex flex-col min-h-0 overflow-hidden">
+      <div class="theme-card bg-white dark:bg-night-card rounded-2xl border border-slate-200/80 dark:border-night-border shadow-sm p-3 xl:p-4 flex flex-col flex-1 min-h-0 overflow-hidden">
+
+        <!-- Calendar Top Bar: Title, Family Legend, Voice Mic, View Switcher & Settings -->
+        <div class="flex flex-wrap items-center justify-between gap-2 mb-2 shrink-0">
+          <div class="flex items-center gap-2">
+            <h1 id="calendar-range-title" class="text-base xl:text-xl font-extrabold tracking-tight text-slate-900 dark:text-white">
+              14-Day Schedule
+            </h1>
+            <span id="calendar-sync-badge" class="hidden sm:inline-flex items-center gap-1.5 text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200/60 dark:border-emerald-800/50">
+              <span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
+              <span id="calendar-sync-text">Sample Family Feed</span>
+            </span>
+
+            <!-- 5-Minute Inactivity Reset Countdown Pill (Visible when in sub-view or modal) -->
+            <button type="button" id="idle-reset-pill" onclick="resetToDefaultHomeView(true)" class="hidden items-center gap-1.5 text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-amber-100 dark:bg-amber-950/80 text-amber-800 dark:text-amber-300 border border-amber-300/70 dark:border-amber-700/70 active:scale-95 transition" title="Tap to return to default home screen immediately">
+              <span>↺ Home in <span id="idle-countdown-text" class="font-mono">5:00</span></span>
+            </button>
+          </div>
+
+          <!-- Right Touch Action Bar: Legend + Voice Mic + View Toggle + Solar + Settings -->
+          <div class="flex items-center gap-2">
+            <!-- Family Member Color Legend -->
+            <div id="calendar-legend" class="hidden xl:flex items-center gap-2.5 text-xs font-semibold text-slate-600 dark:text-slate-300 mr-1">
+              <!-- Populated dynamically -->
+            </div>
+
+            <!-- Built-In Surface Microphone Voice Command Button -->
+            <button type="button" id="voice-mic-btn" onclick="toggleVoiceRecognition()" class="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 active:scale-95 dark:bg-rose-950/70 dark:hover:bg-rose-900/70 text-rose-700 dark:text-rose-300 border border-rose-200/80 dark:border-rose-800/60 text-xs font-bold transition" title="Tap to add or remove events/tasks by voice">
+              <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M12 18.75a6 6 0 006-6v-1.5m-6 7.5a6 6 0 01-6-6v-1.5m6 7.5v3.75m-3.75 0h7.5M12 15.75a3 3 0 01-3-3V4.5a3 3 0 116 0v8.25a3 3 0 01-3 3z" />
+              </svg>
+              <span id="voice-mic-label">Voice</span>
+            </button>
+
+            <!-- Touch View Switcher (14-Day Default vs Month) -->
+            <div class="inline-flex rounded-xl bg-slate-100 dark:bg-slate-800/90 p-0.5 border border-slate-200/70 dark:border-slate-700/70">
+              <button type="button" id="btn-view-14day" onclick="switchCalendarView('14day')" class="px-2.5 py-1 rounded-lg text-xs font-bold transition">
+                14 Days
+              </button>
+              <button type="button" id="btn-view-month" onclick="switchCalendarView('month')" class="px-2.5 py-1 rounded-lg text-xs font-bold transition">
+                Month
+              </button>
+            </div>
+
+            <!-- Solar Auto-Dim Status Pill -->
+            <div id="solar-status-pill" class="hidden sm:flex items-center gap-1 text-xs font-semibold px-2.5 py-1.5 rounded-xl bg-amber-50 dark:bg-indigo-950/70 text-amber-800 dark:text-indigo-300 border border-amber-200/70 dark:border-indigo-800/50">
+              <span id="solar-icon">☀️</span>
+              <span id="solar-text">Day</span>
+            </div>
+
+            <!-- Settings Gear Button -->
+            <button type="button" onclick="toggleSettingsModal(true)" aria-label="Settings" class="p-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 active:scale-95 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 border border-slate-200/70 dark:border-slate-700/70 transition">
+              <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
+                <path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+              </svg>
+            </button>
+          </div>
+        </div>
+
+        <!-- Live Voice Command Transcript Banner (Appears when Surface mic is listening or just heard a command) -->
+        <div id="voice-banner" class="hidden items-center justify-between gap-3 px-3.5 py-2 mb-2 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800/70 text-xs shrink-0">
+          <div class="flex items-center gap-2 min-w-0">
+            <span class="w-2.5 h-2.5 rounded-full bg-rose-500 animate-ping shrink-0"></span>
+            <span id="voice-transcript-text" class="font-semibold text-rose-900 dark:text-rose-100 truncate">
+              Listening... Default adds to Kristine's Calendar — say "to Nate's calendar" to override
+            </span>
+          </div>
+          <button type="button" onclick="stopVoiceRecognition()" class="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-800 text-rose-700 dark:text-rose-300 font-bold border border-rose-200 dark:border-rose-700 shrink-0">
+            Done
+          </button>
+        </div>
+
+        <!-- Day of Week Header Row (Sun - Sat) -->
+        <div class="grid grid-cols-7 gap-1.5 pb-1 border-b border-slate-200 dark:border-slate-800 shrink-0">
+          <div class="text-center text-xs font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">Sun</div>
+          <div class="text-center text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">Mon</div>
+          <div class="text-center text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">Tue</div>
+          <div class="text-center text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">Wed</div>
+          <div class="text-center text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">Thu</div>
+          <div class="text-center text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">Fri</div>
+          <div class="text-center text-xs font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">Sat</div>
+        </div>
+
+        <!-- Calendar Grid (2 Rows for 14-Day Default View, 5 Rows for Month View) -->
+        <div id="calendar-grid" class="grid grid-cols-7 grid-rows-2 gap-1.5 pt-1.5 flex-1 min-h-0 overflow-hidden">
+          <!-- Day cells injected via JS -->
+        </div>
+
+      </div>
+    </section>
+
+  </main>
+
+  <!-- ==================== TOUCH QUICK-ADD / EVENT DETAIL MODAL ==================== -->
+  <div id="quick-modal" class="fixed inset-0 bg-slate-950/70 backdrop-blur-sm z-40 hidden items-center justify-center p-4">
+    <div class="bg-white dark:bg-night-card border border-slate-200 dark:border-slate-700 rounded-2xl shadow-2xl max-w-md w-full p-5 text-slate-900 dark:text-slate-100 space-y-4">
+      <div class="flex items-center justify-between">
+        <h3 id="quick-modal-title" class="text-base font-bold">Add Item</h3>
+        <button type="button" onclick="closeQuickModal()" class="p-2 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500">
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+          </svg>
+        </button>
+      </div>
+      <div id="quick-modal-body" class="space-y-3 text-sm">
+        <!-- Dynamic form or event details injected via JS -->
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== SETTINGS & LIVE GOOGLE SYNC MODAL ==================== -->
+  <div id="settings-modal" class="fixed inset-0 bg-slate-950/70 backdrop-blur-sm z-50 hidden items-center justify-center p-4">
+    <div class="bg-white dark:bg-night-card border border-slate-200 dark:border-slate-700 rounded-2xl shadow-2xl max-w-2xl w-full max-h-[90vh] flex flex-col overflow-hidden text-slate-900 dark:text-slate-100">
+      <!-- Modal Header -->
+      <div class="flex items-center justify-between px-6 py-4 border-b border-slate-200 dark:border-slate-800">
+        <div>
+          <h3 class="text-lg font-bold">Surface Kiosk Settings &amp; Live Sync</h3>
+          <p class="text-xs text-slate-500 dark:text-slate-400">Configure Google Calendar/Tasks read-write sync, sunset night mode, voice &amp; camera wake</p>
+        </div>
+        <button type="button" onclick="toggleSettingsModal(false)" class="p-2 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500">
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+          </svg>
+        </button>
+      </div>
+
+      <!-- Modal Body -->
+      <div class="p-6 overflow-y-auto space-y-5 text-sm">
+
+        <!-- Section 1: Display, Sunset Dimming & Camera Wake -->
+        <div class="space-y-3">
+          <h4 class="font-bold text-xs uppercase tracking-wider text-blue-600 dark:text-blue-400">1. Sunset Night Mode, Inactivity Reset &amp; Camera Wake</h4>
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label class="block text-xs font-semibold mb-1 text-slate-600 dark:text-slate-300">Theme Schedule</label>
+              <select id="cfg-theme-mode" class="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-sm font-medium">
+                <option value="auto">Auto (Local Sunset / Sunrise)</option>
+                <option value="day">Force Day Mode (Bright)</option>
+                <option value="night">Force Sunset Night Mode</option>
+                <option value="latenight">Force Late-Night Dim</option>
+              </select>
+            </div>
+            <div>
+              <label class="block text-xs font-semibold mb-1 text-slate-600 dark:text-slate-300">Late-Night Extra Dim</label>
+              <select id="cfg-latenight-hour" class="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-sm font-medium">
+                <option value="21">9:00 PM – Sunrise</option>
+                <option value="22" selected>10:00 PM – Sunrise</option>
+                <option value="23">11:00 PM – Sunrise</option>
+                <option value="-1">Disabled</option>
+              </select>
+            </div>
+            <div>
+              <label class="block text-xs font-semibold mb-1 text-slate-600 dark:text-slate-300">Front-Camera Motion Wake</label>
+              <select id="cfg-camera-wake" class="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-sm font-medium">
+                <option value="off" selected>Off (Touch/Voice Wake Only)</option>
+                <option value="on">On (Brighten Dim Screen on Approach)</option>
+              </select>
+            </div>
+          </div>
+          <p class="text-[11px] text-slate-500 dark:text-slate-400">
+            Touch inactivity timeout is fixed at <strong>5 minutes</strong>: any open modal, settings screen, or Month view automatically returns to the default 14-Day Home screen without logging you out.
+          </p>
+        </div>
+
+        <!-- Section 2: Weather Location -->
+        <div class="space-y-3">
+          <h4 class="font-bold text-xs uppercase tracking-wider text-blue-600 dark:text-blue-400">2. Local Weather &amp; Solar Coordinates</h4>
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label class="block text-xs font-semibold mb-1 text-slate-600 dark:text-slate-300">Location Label</label>
+              <input id="cfg-location-name" type="text" value="Essex Junction, VT" class="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-sm" />
+            </div>
+            <div>
+              <label class="block text-xs font-semibold mb-1 text-slate-600 dark:text-slate-300">Latitude</label>
+              <input id="cfg-lat" type="number" step="0.0001" value="44.4906" class="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-sm font-mono" />
+            </div>
+            <div>
+              <label class="block text-xs font-semibold mb-1 text-slate-600 dark:text-slate-300">Longitude</label>
+              <input id="cfg-lon" type="number" step="0.0001" value="-73.1114" class="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-sm font-mono" />
+            </div>
+          </div>
+        </div>
+
+        <!-- Section 3: Google Calendar & Google Tasks Read/Write Live Sync -->
+        <div class="space-y-3">
+          <h4 class="font-bold text-xs uppercase tracking-wider text-blue-600 dark:text-blue-400">3. Multi-Calendar Sync (Kristine Default + Nate) &amp; Google Tasks</h4>
+          <p class="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+            Enter your Google Cloud OAuth 2.0 Client ID (with <strong>Google Calendar API</strong> and <strong>Google Tasks API</strong> enabled). New voice and touch events default to <strong>Kristine's Calendar</strong> unless you specify <strong>Nate's Calendar</strong>.
+          </p>
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div class="sm:col-span-2">
+              <label class="block text-xs font-semibold mb-1 text-slate-600 dark:text-slate-300">Google OAuth 2.0 Client ID</label>
+              <input id="cfg-google-client-id" type="text" placeholder="123456789-abc.apps.googleusercontent.com" class="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-sm font-mono" />
+            </div>
+            <div>
+              <label class="block text-xs font-semibold mb-1 text-slate-600 dark:text-slate-300">Google Tasks List Name</label>
+              <input id="cfg-tasklist-name" type="text" value="My Tasks" class="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-sm" />
+            </div>
+          </div>
+
+          <!-- Multi-Calendar Routing Selectors (Populated on Google Sign-In or customizable) -->
+          <div id="multi-calendar-mapping" class="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+            <div>
+              <label class="block text-xs font-semibold mb-1 text-purple-700 dark:text-purple-300">Kristine's Calendar (Default Target)</label>
+              <select id="cfg-kristine-cal-id" class="w-full rounded-xl border border-purple-300 dark:border-purple-800 bg-purple-50/50 dark:bg-slate-800 px-3 py-2 text-sm font-medium">
+                <option value="primary">Kristine's Calendar (Connect Google to pick)</option>
+              </select>
+            </div>
+            <div>
+              <label class="block text-xs font-semibold mb-1 text-emerald-700 dark:text-emerald-300">Nate's Calendar (Voice Override)</label>
+              <select id="cfg-nate-cal-id" class="w-full rounded-xl border border-emerald-300 dark:border-emerald-800 bg-emerald-50/50 dark:bg-slate-800 px-3 py-2 text-sm font-medium">
+                <option value="primary">Nate's Primary Calendar (Connect Google to pick)</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <span id="google-auth-status" class="text-xs font-semibold text-slate-500 dark:text-slate-400">
+              Using built-in sample family data
+            </span>
+            <div class="flex items-center gap-2">
+              <button type="button" onclick="resetToDemoData()" class="px-3 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-semibold hover:bg-slate-100 dark:hover:bg-slate-800">
+                Use Sample Data
+              </button>
+              <button type="button" onclick="initiateGoogleSignIn()" class="px-3.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-sm">
+                Connect Google Account
+              </button>
+            </div>
+          </div>
+        </div>
+
+      </div>
+
+      <!-- Modal Footer -->
+      <div class="flex items-center justify-end gap-2 px-6 py-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/60">
+        <button type="button" onclick="toggleSettingsModal(false)" class="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800">
+          Cancel
+        </button>
+        <button type="button" onclick="saveSettings()" class="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-sm">
+          Save &amp; Apply
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Touch & Voice Feedback Toast Banner -->
+  <div id="toast-box" class="fixed bottom-4 right-4 z-50 hidden items-center gap-2 bg-slate-900 dark:bg-slate-800 text-white text-xs font-semibold px-4 py-2.5 rounded-xl shadow-lg border border-slate-700">
+    <span class="w-2 h-2 rounded-full bg-blue-400"></span>
+    <span id="toast-text">Notification</span>
+  </div>
+
+  <script>
+    /**
+     * ============================================================================
+     * CONFIGURATION & APPLICATION STATE
+     * ============================================================================
+     */
+    const DEFAULT_CONFIG = {
+      themeMode: 'auto',          // 'auto' | 'day' | 'night' | 'latenight'
+      lateNightHour: 22,          // 10:00 PM extra dimming threshold (-1 to disable)
+      calendarView: '14day',      // Default home view: '14day' | 'month'
+      cameraWake: 'off',          // 'off' | 'on'
+      locationName: 'Essex Junction, VT',
+      lat: 44.4906,
+      lon: -73.1114,
+      googleClientId: '',
+      taskListName: 'My Tasks',
+      kristineCalendarId: 'primary',
+      nateCalendarId: 'primary',
+    };
+
+    const INACTIVITY_TIMEOUT_MS = 5 * 60 * 1000; // 5 minutes exact idle reset
+
+    let appConfig = { ...DEFAULT_CONFIG };
+    let solarTimes = { sunrise: null, sunset: null };
+    let eventsData = [];
+    let tasksData = [];
+    let availableCalendars = [];
+    let googleAccessToken = null;
+    let activeTaskListId = '@default';
+    let tokenClient = null;
+    let quickAddTargetOwner = 'kristine'; // Defaults to Kristine's Calendar
+// ... existing code ... -->
+      document.getElementById('cfg-google-client-id').value = appConfig.googleClientId || '';
+      document.getElementById('cfg-tasklist-name').value = appConfig.taskListName || 'My Tasks';
+      if (document.getElementById('cfg-kristine-cal-id')) {
+        document.getElementById('cfg-kristine-cal-id').value = appConfig.kristineCalendarId || 'primary';
+      }
+      if (document.getElementById('cfg-nate-cal-id')) {
+        document.getElementById('cfg-nate-cal-id').value = appConfig.nateCalendarId || 'primary';
+      }
+    }
+// ... existing code ... -->
+    function generateSampleData() {
+      const now = new Date();
+      const makeDate = (dayOffset, hour, minute = 0) => {
+        return new Date(now.getFullYear(), now.getMonth(), now.getDate() + dayOffset, hour, minute, 0);
+      };
+
+      eventsData = [
+        { id: 'e1', title: 'School Drop-Off & Morning Coffee Run', start: makeDate(0, 7, 45), end: makeDate(0, 8, 30), category: 'kristine', calendarOwner: 'kristine', calendarId: 'demo-kristine', location: 'Essex Elementary' },
+        { id: 'e2', title: 'Engineering Architecture & Sprint Sync', start: makeDate(0, 10, 0), end: makeDate(0, 11, 0), category: 'nate', calendarOwner: 'nate', calendarId: 'demo-nate', location: 'Home Office' },
+        { id: 'e3', title: 'Annual Pediatrician Checkup & Flu Shots', start: makeDate(0, 15, 30), end: makeDate(0, 16, 30), category: 'kids', calendarOwner: 'kristine', calendarId: 'demo-kristine', location: 'Timber Lane Pediatrics' },
+        { id: 'e4', title: 'Family Taco Night & Movie Marathon', start: makeDate(0, 18, 0), end: makeDate(0, 20, 0), category: 'family', calendarOwner: 'kristine', calendarId: 'demo-kristine', location: 'Home' },
+
+        { id: 'e5', title: 'VTANG Drill Weekend Formation', start: makeDate(1, 7, 0), end: makeDate(1, 16, 30), category: 'work', calendarOwner: 'nate', calendarId: 'demo-nate', location: 'Burlington Air Guard Base' },
+        { id: 'e6', title: 'Youth Hockey Scrimmage & Practice', start: makeDate(1, 10, 30), end: makeDate(1, 11, 45), category: 'kids', calendarOwner: 'kristine', calendarId: 'demo-kristine', location: 'Essex Skating Facility' },
+        { id: 'e7', title: 'VTANG Drill Weekend (Day 2)', start: makeDate(2, 7, 0), end: makeDate(2, 16, 0), category: 'work', calendarOwner: 'nate', calendarId: 'demo-nate', location: 'Burlington Air Guard Base' },
+        { id: 'e8', title: 'Kristine Neighborhood Book Club', start: makeDate(3, 18, 30), end: makeDate(3, 20, 30), category: 'kristine', calendarOwner: 'kristine', calendarId: 'demo-kristine', location: 'Uncommon Coffee' },
+        { id: 'e9', title: 'Curbside Trash & Recycling Pickup', start: makeDate(4, 7, 0), end: makeDate(4, 8, 0), category: 'family', calendarOwner: 'kristine', calendarId: 'demo-kristine', allDay: true },
+        { id: 'e10', title: 'After-School Swim Lessons', start: makeDate(5, 16, 15), end: makeDate(5, 17, 0), category: 'kids', calendarOwner: 'kristine', calendarId: 'demo-kristine', location: 'The Edge Essex' },
+        { id: 'e11', title: 'Date Night — Dinner Downtown Burlington', start: makeDate(7, 18, 30), end: makeDate(7, 21, 0), category: 'kristine', calendarOwner: 'kristine', calendarId: 'demo-kristine', location: 'Church Street' },
+        { id: 'e12', title: 'Elementary Winter Concert Rehearsal', start: makeDate(9, 15, 0), end: makeDate(9, 16, 30), category: 'kids', calendarOwner: 'kristine', calendarId: 'demo-kristine', location: 'School Auditorium' },
+        { id: 'e13', title: 'Hannaford Weekly Grocery Pickup', start: makeDate(11, 17, 0), end: makeDate(11, 17, 45), category: 'nate', calendarOwner: 'nate', calendarId: 'demo-nate', location: 'Essex Way' },
+        { id: 'e14', title: 'Family Holiday Cookie Baking Afternoon', start: makeDate(13, 13, 0), end: makeDate(13, 16, 0), category: 'family', calendarOwner: 'kristine', calendarId: 'demo-kristine', location: 'Kitchen' },
+      ];
+// ... existing code ... -->
+      } else {
+        quickAddTargetOwner = 'kristine'; // Always default new events to Kristine's Calendar
+        titleEl.textContent = 'Add Calendar Event';
+        bodyEl.innerHTML = `
+          <div>
+            <label class="block text-xs font-semibold mb-1.5 text-slate-600 dark:text-slate-300">Target Google Calendar (Default: Kristine's)</label>
+            <div class="grid grid-cols-2 gap-2">
+              <button type="button" id="target-cal-kristine" onclick="setQuickAddCalendarTarget('kristine')" class="py-2.5 px-3 rounded-xl border-2 border-purple-500 bg-purple-50 dark:bg-purple-950/60 text-purple-800 dark:text-purple-200 text-xs font-bold flex items-center justify-center gap-2 transition">
+                <span class="w-2.5 h-2.5 rounded-full bg-purple-500"></span>
+                <span>Kristine's Calendar</span>
+              </button>
+              <button type="button" id="target-cal-nate" onclick="setQuickAddCalendarTarget('nate')" class="py-2.5 px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-xs font-bold flex items-center justify-center gap-2 transition">
+                <span class="w-2.5 h-2.5 rounded-full bg-emerald-500"></span>
+                <span>Nate's Calendar</span>
+              </button>
+            </div>
+          </div>
+          <div>
+            <label class="block text-xs font-semibold mb-1 text-slate-600 dark:text-slate-300">Event Title</label>
+            <input id="quick-ev-title" type="text" placeholder="e.g., Soccer Practice" class="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3.5 py-2 text-sm font-medium" />
+          </div>
+          <div class="grid grid-cols-2 gap-3">
+            <div>
+              <label class="block text-xs font-semibold mb-1 text-slate-600 dark:text-slate-300">Date</label>
+              <input id="quick-ev-date" type="date" value="${todayIso}" class="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-sm font-mono" />
+            </div>
+            <div>
+              <label class="block text-xs font-semibold mb-1 text-slate-600 dark:text-slate-300">Start Time</label>
+              <input id="quick-ev-time" type="time" value="16:00" class="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-sm font-mono" />
+            </div>
+          </div>
+          <div>
+            <label class="block text-xs font-semibold mb-1 text-slate-600 dark:text-slate-300">Color Tag</label>
+            <select id="quick-ev-cat" class="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-sm font-medium">
+              <option value="kristine" selected>Kristine (Purple)</option>
+              <option value="nate">Nate (Emerald)</option>
+              <option value="family">Family (Blue)</option>
+              <option value="kids">Kids (Amber)</option>
+              <option value="work">Work / Drill (Rose)</option>
+            </select>
+          </div>
+          <div class="flex justify-end gap-2 pt-2">
+            <button type="button" onclick="closeQuickModal()" class="px-4 py-2 rounded-xl text-xs font-bold text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800">Cancel</button>
+            <button type="button" onclick="submitQuickEvent()" class="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-sm">Add Event</button>
+          </div>
+        `;
+      }
+
+      modal.classList.remove('hidden');
+      modal.classList.add('flex');
+      const firstInput = bodyEl.querySelector('input');
+      if (firstInput) setTimeout(() => firstInput.focus(), 50);
+    }
+
+    function setQuickAddCalendarTarget(owner) {
+      quickAddTargetOwner = owner;
+      const btnK = document.getElementById('target-cal-kristine');
+      const btnN = document.getElementById('target-cal-nate');
+      const catSel = document.getElementById('quick-ev-cat');
+
+      if (owner === 'nate') {
+        btnN.className = 'py-2.5 px-3 rounded-xl border-2 border-emerald-500 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-200 text-xs font-bold flex items-center justify-center gap-2 transition';
+        btnK.className = 'py-2.5 px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-xs font-bold flex items-center justify-center gap-2 transition';
+        if (catSel) catSel.value = 'nate';
+      } else {
+        btnK.className = 'py-2.5 px-3 rounded-xl border-2 border-purple-500 bg-purple-50 dark:bg-purple-950/60 text-purple-800 dark:text-purple-200 text-xs font-bold flex items-center justify-center gap-2 transition';
+        btnN.className = 'py-2.5 px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-xs font-bold flex items-center justify-center gap-2 transition';
+        if (catSel) catSel.value = 'kristine';
+      }
+    }
+
+    function openEventDetailModal(eventId) {
+      const ev = eventsData.find(e => e.id === eventId);
+      if (!ev) return;
+
+      const modal = document.getElementById('quick-modal');
+      const titleEl = document.getElementById('quick-modal-title');
+      const bodyEl = document.getElementById('quick-modal-body');
+      const cat = FAMILY_CATEGORIES[ev.category] || FAMILY_CATEGORIES.family;
+      const ownerLabel = ev.calendarOwner === 'nate' ? "Nate's Calendar" : "Kristine's Calendar";
+
+      const dateStr = ev.start.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' });
+      const timeStr = ev.allDay ? 'All Day' : `${formatTime(ev.start)} – ${formatTime(ev.end)}`;
+
+      titleEl.textContent = 'Event Details';
+      bodyEl.innerHTML = `
+        <div class="p-3.5 rounded-xl bg-slate-50 dark:bg-night-cardAlt border border-l-4 ${cat.border} border-slate-200 dark:border-slate-800 space-y-1.5">
+          <div class="flex items-start justify-between gap-2">
+            <h4 class="text-base font-bold text-slate-900 dark:text-white event-title-wrap">${escapeHtml(ev.title)}</h4>
+            <span class="text-xs font-bold px-2 py-0.5 rounded-md border ${cat.badge} shrink-0">${cat.label}</span>
+          </div>
+          <p class="text-xs font-bold text-slate-500 dark:text-slate-400">📅 ${ownerLabel}</p>
+          <p class="text-xs font-semibold text-slate-600 dark:text-slate-300">${dateStr}</p>
+          <p class="font-mono text-xs text-slate-500 dark:text-slate-400">${timeStr}</p>
+          ${ev.location ? `<p class="text-xs text-slate-500 dark:text-slate-400">📍 ${escapeHtml(ev.location)}</p>` : ''}
+        </div>
+        <div class="flex items-center justify-between pt-2">
+          <button type="button" onclick="deleteEventById('${ev.id}'); closeQuickModal();" class="px-4 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/70 text-rose-700 dark:text-rose-300 text-xs font-bold border border-rose-200 dark:border-rose-800/60">
+            Remove Event
+          </button>
+          <button type="button" onclick="closeQuickModal()" class="px-5 py-2 rounded-xl bg-slate-900 dark:bg-slate-700 text-white text-xs font-bold">
+            Close
+          </button>
+        </div>
+      `;
+
+      modal.classList.remove('hidden');
+      modal.classList.add('flex');
+    }
+// ... existing code ... -->
+    async function submitQuickEvent() {
+      const title = document.getElementById('quick-ev-title').value.trim();
+      const dateVal = document.getElementById('quick-ev-date').value;
+      const timeVal = document.getElementById('quick-ev-time').value || '12:00';
+      const category = document.getElementById('quick-ev-cat').value || quickAddTargetOwner;
+      if (!title || !dateVal) return;
+
+      const [yr, mo, dy] = dateVal.split('-').map(Number);
+      const [hr, mn] = timeVal.split(':').map(Number);
+      const start = new Date(yr, mo - 1, dy, hr, mn, 0);
+      const end = new Date(start.getTime() + 60 * 60 * 1000);
+
+      closeQuickModal();
+      await addCalendarEventItem({
+        title,
+        start,
+        end,
+        category,
+        calendarOwner: quickAddTargetOwner,
+        location: '',
+      });
+    }
+
+    /**
+     * ============================================================================
+     * DATA MUTATION HELPERS (ROUTES TO KRISTINE'S CALENDAR BY DEFAULT, OR NATE'S)
+     * ============================================================================
+     */
+    async function addCalendarEventItem({ title, start, end, category, calendarOwner = 'kristine', location = '' }) {
+      const isNate = calendarOwner === 'nate';
+      const targetCalendarId = isNate
+        ? (appConfig.nateCalendarId || 'primary')
+        : (appConfig.kristineCalendarId || 'primary');
+      const ownerDisplayName = isNate ? "Nate's Calendar" : "Kristine's Calendar";
+      const resolvedCategory = category || (isNate ? 'nate' : inferCategoryFromTitle(title, 'kristine'));
+
+      const tempId = 'ev_' + Date.now();
+      const newEv = {
+        id: tempId,
+        title,
+        start,
+        end,
+        category: resolvedCategory,
+        calendarOwner: isNate ? 'nate' : 'kristine',
+        calendarId: targetCalendarId,
+        location,
+      };
+      eventsData.push(newEv);
+      renderAll();
+      showToast(`Added "${title}" to ${ownerDisplayName}`);
+
+      if (googleAccessToken) {
+        try {
+          const res = await fetch(`https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(targetCalendarId)}/events`, {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${googleAccessToken}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              summary: title,
+              location,
+              start: { dateTime: start.toISOString() },
+              end: { dateTime: end.toISOString() },
+            }),
+          });
+          if (res.ok) {
+            const created = await res.json();
+            newEv.id = created.id;
+          } else {
+            showToast(`Saved locally — check write permissions on ${ownerDisplayName}`);
+          }
+        } catch (err) {
+          console.error('Failed to push event to Google Calendar:', err);
+        }
+      }
+    }
+
+    async function deleteEventById(eventId) {
+      const target = eventsData.find(e => e.id === eventId);
+      if (!target) return;
+
+      const ownerDisplayName = target.calendarOwner === 'nate' ? "Nate's Calendar" : "Kristine's Calendar";
+      const targetCalendarId = target.calendarId || (target.calendarOwner === 'nate' ? appConfig.nateCalendarId : appConfig.kristineCalendarId) || 'primary';
+
+      eventsData = eventsData.filter(e => e.id !== eventId);
+      renderAll();
+      showToast(`Removed "${target.title}" from ${ownerDisplayName}`);
+
+      if (googleAccessToken && !eventId.startsWith('e')) {
+        try {
+          await fetch(`https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(targetCalendarId)}/events/${encodeURIComponent(eventId)}`, {
+            method: 'DELETE',
+            headers: { Authorization: `Bearer ${googleAccessToken}` },
+          });
+        } catch (err) {
+          console.error('Failed to delete event from Google Calendar:', err);
+        }
+      }
+    }
+// ... existing code ... -->
+        btn.classList.add('voice-listening', 'bg-rose-600', 'text-white');
+        btn.classList.remove('bg-rose-50', 'text-rose-700');
+        label.textContent = 'Listening...';
+        banner.classList.remove('hidden');
+        banner.classList.add('flex');
+        transcript.textContent = 'Listening... Default adds to Kristine\'s Calendar — say "to Nate\'s calendar" to route to Nate';
+      };
+// ... existing code ... -->
+      // 4. Add a calendar event: Defaults to Kristine's Calendar unless "Nate's calendar" / "to Nate's" / "for Nate" is spoken
+      const addEventMatch = rawText.match(/^add\s+(?:an?\s+event\s+)?(.+)$/i);
+      if (addEventMatch) {
+        const parsed = parseNaturalEventPhrase(addEventMatch[1]);
+        const isNate = parsed.calendarOwner === 'nate';
+        const ownerDisplay = isNate ? "Nate's Calendar" : "Kristine's Calendar";
+        const transcriptEl = document.getElementById('voice-transcript-text');
+        if (transcriptEl) {
+          transcriptEl.textContent = `Added "${parsed.title}" → ${ownerDisplay}`;
+        }
+
+        addCalendarEventItem({
+          title: parsed.title,
+          start: parsed.start,
+          end: new Date(parsed.start.getTime() + 60 * 60 * 1000),
+          category: isNate ? 'nate' : inferCategoryFromTitle(parsed.title, 'kristine'),
+          calendarOwner: parsed.calendarOwner,
+          location: '',
+        });
+        return;
+      }
+
+      showToast(`Heard "${rawText}" — try "Add dentist Tuesday at 2 PM" or "Add drill prep Saturday at 8 AM to Nate's calendar"`);
+    }
+
+    function parseNaturalEventPhrase(phrase) {
+      let working = phrase.trim();
+      let calendarOwner = 'kristine'; // Default destination is Kristine's Calendar
+
+      // Detect explicit routing to Nate's Calendar vs Kristine's Calendar and strip routing phrases
+      const natePatterns = [
+        /\b(?:to|on|into|for)\s+nate(?:'s|s)?(?:\s+calendar)?\b/i,
+        /\bnate(?:'s|s)?\s+calendar\b/i,
+        /\b(?:to|on|into)\s+my\s+calendar\b/i,
+      ];
+      const kristinePatterns = [
+        /\b(?:to|on|into|for)\s+kristine(?:'s|s)?(?:\s+calendar)?\b/i,
+        /\bkristine(?:'s|s)?\s+calendar\b/i,
+      ];
+
+      for (const rx of natePatterns) {
+        if (rx.test(working)) {
+          calendarOwner = 'nate';
+          working = working.replace(rx, '').trim();
+        }
+      }
+      for (const rx of kristinePatterns) {
+        if (rx.test(working)) {
+          calendarOwner = 'kristine';
+          working = working.replace(rx, '').trim();
+        }
+      }
+
+      const now = new Date();
+      let targetDate = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 12, 0, 0);
+
+      // Parse relative day ("today", "tomorrow", or next weekday name)
+      if (/\btomorrow\b/i.test(working)) {
+        targetDate.setDate(targetDate.getDate() + 1);
+        working = working.replace(/\b(?:on\s+)?tomorrow\b/i, '').trim();
+      } else if (/\btoday\b/i.test(working)) {
+        working = working.replace(/\b(?:on\s+)?today\b/i, '').trim();
+      } else {
+        const weekdays = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+        for (let i = 0; i < weekdays.length; i++) {
+          const rx = new RegExp(`\\b(?:on\\s+|next\\s+)?${weekdays[i]}\\b`, 'i');
+          if (rx.test(working)) {
+            const diff = (i - now.getDay() + 7) % 7 || 7;
+            targetDate.setDate(targetDate.getDate() + diff);
+            working = working.replace(rx, '').trim();
+            break;
+          }
+        }
+      }
+
+      // Parse time ("at 4:30 pm", "at 2 pm", "at 10 a.m.")
+      const timeRx = /\bat\s+(\d{1,2})(?::(\d{2}))?\s*(a\.?m\.?|p\.?m\.?)?\b/i;
+      const tMatch = working.match(timeRx);
+      if (tMatch) {
+        let hr = parseInt(tMatch[1], 10);
+        const mn = tMatch[2] ? parseInt(tMatch[2], 10) : 0;
+        const mer = (tMatch[3] || '').replace(/\./g, '').toLowerCase();
+
+        if (mer === 'pm' && hr < 12) hr += 12;
+        if (mer === 'am' && hr === 12) hr = 0;
+        if (!mer && hr >= 1 && hr <= 7) hr += 12; // Assume afternoon for 1-7 if AM/PM omitted
+
+        targetDate.setHours(hr, mn, 0, 0);
+        working = working.replace(timeRx, '').trim();
+      }
+
+      const cleanTitle = capitalizeFirst(working.replace(/\s{2,}/g, ' ').trim()) || 'New Event';
+      return { title: cleanTitle, start: targetDate, calendarOwner };
+    }
+
+    /**
+     * ============================================================================
+     * LIVE GOOGLE CALENDAR (MULTI-CALENDAR) & GOOGLE TASKS API SYNC
+     * ============================================================================
+     */
+    function initiateGoogleSignIn() {
+      const clientId = document.getElementById('cfg-google-client-id').value.trim();
+      if (!clientId) {
+        showToast('Please paste your Google OAuth 2.0 Client ID first.');
+        return;
+      }
+      if (!window.google || !google.accounts || !google.accounts.oauth2) {
+        showToast('Google Identity script still loading—try again in a moment.');
+        return;
+      }
+
+      tokenClient = google.accounts.oauth2.initTokenClient({
+        client_id: clientId,
+        scope: 'https://www.googleapis.com/auth/calendar https://www.googleapis.com/auth/tasks',
+        callback: (tokenResponse) => {
+          if (tokenResponse && tokenResponse.access_token) {
+            googleAccessToken = tokenResponse.access_token;
+            document.getElementById('google-auth-status').textContent = 'Connected (Kristine + Nate Multi-Calendar Sync)';
+            document.getElementById('calendar-sync-text').textContent = 'Live Google Sync';
+            showToast('Connected! Loading calendars & tasks...');
+            fetchLiveGoogleData();
+          }
+        },
+      });
+      tokenClient.requestAccessToken();
+    }
+
+    async function fetchLiveGoogleData() {
+      if (!googleAccessToken) return;
+      try {
+        // 1. Fetch user's calendarList to discover both Nate's and Kristine's calendars
+        const calListRes = await fetch('https://www.googleapis.com/calendar/v3/users/me/calendarList', {
+          headers: { Authorization: `Bearer ${googleAccessToken}` }
+        });
+
+        if (calListRes.ok) {
+          const listData = await calListRes.json();
+          availableCalendars = (listData.items || []).filter(c => !c.deleted);
+          populateCalendarMappingDropdowns();
+        }
+
+        const now = new Date();
+        const timeMin = new Date(now.getFullYear(), now.getMonth(), now.getDate() - now.getDay()).toISOString();
+        const timeMax = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 35).toISOString();
+
+        // 2. Fetch events from both Kristine's Calendar and Nate's Calendar in parallel
+        const calendarsToFetch = [];
+        const kId = appConfig.kristineCalendarId || 'primary';
+        const nId = appConfig.nateCalendarId || 'primary';
+
+        calendarsToFetch.push({ id: kId, owner: 'kristine' });
+        if (nId !== kId) {
+          calendarsToFetch.push({ id: nId, owner: 'nate' });
+        }
+
+        const mergedEvents = [];
+        await Promise.all(calendarsToFetch.map(async (calSpec) => {
+          const calRes = await fetch(
+            `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calSpec.id)}/events?timeMin=${encodeURIComponent(timeMin)}&timeMax=${encodeURIComponent(timeMax)}&singleEvents=true&orderBy=startTime`,
+            { headers: { Authorization: `Bearer ${googleAccessToken}` } }
+          );
+          if (calRes.ok) {
+            const calJson = await calRes.json();
+            (calJson.items || []).forEach(item => {
+              const isAllDay = Boolean(item.start.date);
+              const start = isAllDay ? new Date(item.start.date + 'T00:00:00') : new Date(item.start.dateTime);
+              const end = isAllDay ? new Date(item.end.date + 'T23:59:59') : new Date(item.end.dateTime);
+              const owner = calSpec.owner;
+              mergedEvents.push({
+                id: item.id,
+                title: item.summary || '(Untitled Event)',
+                start,
+                end,
+                allDay: isAllDay,
+                location: item.location || '',
+                calendarOwner: owner,
+                calendarId: calSpec.id,
+                category: inferCategoryFromTitle(item.summary || '', owner),
+              });
+            });
+          }
+        }));
+
+        eventsData = mergedEvents;
+
+        // 3. Fetch Google Tasks
+        const listsRes = await fetch('https://tasks.googleapis.com/tasks/v1/users/@me/lists', {
+          headers: { Authorization: `Bearer ${googleAccessToken}` }
+        });
+
+        if (listsRes.ok) {
+          const listsJson = await listsRes.json();
+          const lists = listsJson.items || [];
+          const targetList = lists.find(l => l.title.toLowerCase() === appConfig.taskListName.toLowerCase()) || lists[0];
+
+          if (targetList) {
+            activeTaskListId = targetList.id;
+            document.getElementById('tasks-source-label').textContent = targetList.title;
+            const tasksRes = await fetch(
+              `https://tasks.googleapis.com/tasks/v1/lists/${encodeURIComponent(targetList.id)}/tasks?showCompleted=true&showHidden=true&maxResults=15`,
+              { headers: { Authorization: `Bearer ${googleAccessToken}` } }
+            );
+            if (tasksRes.ok) {
+              const tasksJson = await tasksRes.json();
+              tasksData = (tasksJson.items || [])
+                .filter(t => t.title && t.title.trim().length > 0)
+                .map(t => ({
+                  id: t.id,
+                  title: t.title,
+                  completed: t.status === 'completed',
+                  dueLabel: t.due ? new Date(t.due).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : '',
+                }));
+            }
+          }
+        }
+
+        renderAll();
+      } catch (err) {
+        console.error('Error syncing live Google data:', err);
+      }
+    }
+
+    function populateCalendarMappingDropdowns() {
+      const kSelect = document.getElementById('cfg-kristine-cal-id');
+      const nSelect = document.getElementById('cfg-nate-cal-id');
+      if (!kSelect || !nSelect || availableCalendars.length === 0) return;
+
+      const optionsHtml = availableCalendars.map(c => {
+        const label = c.primary ? `${c.summary} (Primary)` : c.summary;
+        return `<option value="${escapeHtml(c.id)}">${escapeHtml(label)}</option>`;
+      }).join('');
+
+      kSelect.innerHTML = optionsHtml;
+      nSelect.innerHTML = optionsHtml;
+
+      // Auto-detect Kristine's shared calendar and Nate's primary calendar if not explicitly saved yet
+      const kristineMatch = availableCalendars.find(c => (c.summary || '').toLowerCase().includes('kristine'));
+      const primaryMatch = availableCalendars.find(c => c.primary) || availableCalendars[0];
+
+      if (appConfig.kristineCalendarId && availableCalendars.some(c => c.id === appConfig.kristineCalendarId)) {
+        kSelect.value = appConfig.kristineCalendarId;
+      } else if (kristineMatch) {
+        kSelect.value = kristineMatch.id;
+        appConfig.kristineCalendarId = kristineMatch.id;
+      }
+
+      if (appConfig.nateCalendarId && availableCalendars.some(c => c.id === appConfig.nateCalendarId)) {
+        nSelect.value = appConfig.nateCalendarId;
+      } else if (primaryMatch) {
+        nSelect.value = primaryMatch.id;
+        appConfig.nateCalendarId = primaryMatch.id;
+      }
+    }
+
+    function inferCategoryFromTitle(title, defaultOwner = 'kristine') {
+      const lower = title.toLowerCase();
+      if (lower.includes('school') || lower.includes('hockey') || lower.includes('swim') || lower.includes('kids') || lower.includes('soccer') || lower.includes('pediatric')) return 'kids';
+      if (lower.includes('drill') || lower.includes('vtang') || lower.includes('work')) return 'work';
+      if (lower.includes('nate') || defaultOwner === 'nate') return 'nate';
+      if (lower.includes('kristine') || defaultOwner === 'kristine') return 'kristine';
+      return 'family';
+    }
+// ... existing code ... -->
+      appConfig.googleClientId = document.getElementById('cfg-google-client-id').value.trim();
+      appConfig.taskListName = document.getElementById('cfg-tasklist-name').value.trim() || 'My Tasks';
+      appConfig.kristineCalendarId = document.getElementById('cfg-kristine-cal-id').value || 'primary';
+      appConfig.nateCalendarId = document.getElementById('cfg-nate-cal-id').value || 'primary';
+
+      try {
+        localStorage.setItem('family_dashboard_surface_v1', JSON.stringify(appConfig));
+      } catch (e) {
+        console.warn('Unable to persist settings:', e);
+      }
+
+      if (googleAccessToken) {
+        fetchLiveGoogleData();
+      }
+// ... existing code ... -->
