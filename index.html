@@ -475,15 +475,20 @@
      * CONFIGURATION, CATEGORIES & APPLICATION STATE
      * ============================================================================
      */
-    const STORAGE_KEY = 'family_dashboard_surface_v5';
+    const STORAGE_KEY = 'family_dashboard_surface_v4';
     const SILENT_REFRESH_INTERVAL_MS = 50 * 60 * 1000; // 50 minutes
     const INACTIVITY_TIMEOUT_MS = 5 * 60 * 1000;       // 5 minutes exact idle reset
     const US_HOLIDAY_CALENDAR_ID = 'en.usa#holiday@group.v.calendar.google.com';
 
-    // Hourly timeline metrics (6:00 AM to 10:00 PM = 16 hours)
-    const TIMELINE_START_HOUR = 6;
-    const TIMELINE_END_HOUR = 22;
-    const HOUR_HEIGHT_PX = 62; // Crisp tall rows for touch readability
+    // Full 24-hour timeline range with dynamic 16-hour (6:00 AM – 10:00 PM) viewport zoom fit
+    const FULL_DAY_START_HOUR = 0;
+    const FULL_DAY_END_HOUR = 24;
+    const FOCUS_START_HOUR = 6;
+    const FOCUS_END_HOUR = 22;
+    const FOCUS_SPAN_HOURS = FOCUS_END_HOUR - FOCUS_START_HOUR; // 16 hours (6 AM to 10 PM)
+    const DEFAULT_HOUR_HEIGHT_PX = 56;
+    let currentTimelineHourHeight = DEFAULT_HOUR_HEIGHT_PX;
+    let timelineResizeObserver = null;
 
     const DEFAULT_CONFIG = {
       themeMode: 'ambient',       // 'ambient' | 'auto' | 'day' | 'night' | 'latenight'
@@ -623,154 +628,141 @@
 
       bindUIEventListeners();
       bindCalendarSwipeGestures();
+      initTimelineResizeObserver();
       updateClockAndTheme();
       updateSyncStatusBadge();
       renderAll();
       fetchWeatherAndSolar();
 
       if (provisionedFromHash) {
-        showToast('Gemini API key saved locally & removed from URL');
+        showToast('Gemini API key saved locally & cleared from URL');
       }
 
-      // Open Settings drawer immediately if ?setup=1 is present
-      try {
-        const params = new URLSearchParams(window.location.search);
-        if (params.get('setup') === '1') {
-          toggleSettingsModal(true);
-        }
-      } catch (err) {
-        console.warn('URL param check skipped:', err);
+      if (googleAccessToken && Date.now() < tokenExpiresAt - 60000) {
+        fetchLiveGoogleData();
+      } else if (localStorage.getItem('family_dashboard_was_connected') === '1') {
+        setTimeout(() => attemptSilentGoogleTokenRefresh(), 1200);
       }
 
-      // Attempt silent Google OAuth refresh shortly after boot if previously connected
-      setTimeout(() => {
-        if (googleAccessToken || localStorage.getItem('family_dashboard_was_connected') === '1') {
-          if (googleAccessToken && Date.now() < tokenExpiresAt - 60000) {
-            fetchLiveGoogleData();
-          } else {
-            attemptSilentGoogleTokenRefresh();
-          }
-        }
-      }, 1500);
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('setup') === '1') {
+        toggleSettingsModal(true);
+      }
 
-      // Live 1-second clock & inactivity countdown tick
       setInterval(() => {
         updateClockAndTheme();
         checkInactivityTimer();
       }, 1000);
 
-      // Silent 50-minute OAuth token refresh check
       setInterval(() => {
-        if (googleAccessToken || localStorage.getItem('family_dashboard_was_connected') === '1') {
-          const sinceRefresh = Date.now() - lastTokenRefreshAt;
-          const nearExpiry = tokenExpiresAt > 0 && Date.now() >= tokenExpiresAt - (10 * 60 * 1000);
-          if (sinceRefresh >= SILENT_REFRESH_INTERVAL_MS || nearExpiry) {
-            attemptSilentGoogleTokenRefresh();
-          }
-        }
-      }, 60 * 1000);
+        fetchWeatherAndSolar();
+      }, 30 * 60 * 1000);
 
-      // Refresh weather & solar times every 30 minutes
-      setInterval(fetchWeatherAndSolar, 30 * 60 * 1000);
-
-      // Refresh live Google Calendar & Tasks every 3 minutes when connected
       setInterval(() => {
-        if (googleAccessToken && Date.now() < tokenExpiresAt) {
+        if (googleAccessToken && Date.now() < tokenExpiresAt - 60000) {
           fetchLiveGoogleData();
         }
-      }, 3 * 60 * 1000);
+      }, 5 * 60 * 1000);
+
+      setInterval(() => {
+        if (localStorage.getItem('family_dashboard_was_connected') === '1') {
+          attemptSilentGoogleTokenRefresh();
+        }
+      }, SILENT_REFRESH_INTERVAL_MS);
     }
 
+    /**
+     * Connects to the Surface Pro 3 AmbientLightSensor API if supported & permitted
+     */
     function initAmbientLightSensor() {
       const diagEl = document.getElementById('ambient-sensor-diagnostic');
-      if ('AmbientLightSensor' in window) {
-        try {
-          const sensor = new window.AmbientLightSensor({ frequency: 1 });
-          sensor.addEventListener('reading', () => {
-            ambientLuxReading = sensor.illuminance;
-            if (diagEl) {
-              diagEl.textContent = `Ambient Light Sensor active: ${Math.round(ambientLuxReading)} lux detected.`;
-            }
-            updateClockAndTheme();
-          });
-          sensor.addEventListener('error', (event) => {
-            ambientLuxReading = null;
-            if (diagEl) {
-              diagEl.textContent = `Ambient sensor fallback active (${event.error.name}) — using local sunset/sunrise solar schedule.`;
-            }
-          });
-          sensor.start();
-        } catch (err) {
-          ambientLuxReading = null;
+      if (!('AmbientLightSensor' in window)) {
+        if (diagEl) {
+          diagEl.textContent = 'AmbientLightSensor API not exposed in this browser — using automatic local sunset/sunrise & late-night dimming.';
         }
-      } else if (diagEl) {
-        diagEl.textContent = 'Browser ambient light sensor API unavailable — automatically using local sunset/sunrise & evening dimming.';
+        return;
+      }
+
+      try {
+        const sensor = new AmbientLightSensor({ frequency: 0.5 });
+        sensor.addEventListener('reading', () => {
+          ambientLuxReading = sensor.illuminance;
+          if (appConfig.themeMode === 'ambient') {
+            updateClockAndTheme();
+          }
+        });
+        sensor.addEventListener('error', (event) => {
+          ambientLuxReading = null;
+          if (diagEl) {
+            diagEl.textContent = `Ambient sensor notice (${event.error.name}) — using local solar sunrise/sunset dimming automatically.`;
+          }
+        });
+        sensor.start();
+        if (diagEl) {
+          diagEl.textContent = 'Active: Surface Pro 3 ambient light sensor connected (live lux brightness control enabled).';
+        }
+      } catch (err) {
+        ambientLuxReading = null;
+        if (diagEl) {
+          diagEl.textContent = 'Using automatic local sunset/sunrise & late-night dimming.';
+        }
       }
     }
 
     function loadPersistentState() {
-      let hasCachedData = false;
       try {
         const raw = localStorage.getItem(STORAGE_KEY);
-        if (raw) {
-          const saved = JSON.parse(raw);
-          if (saved.config) {
-            appConfig = {
-              ...DEFAULT_CONFIG,
-              ...saved.config,
-              calendarView: '3day', // Always boot into default Next 3 Days view
-              googleClientId: saved.config.googleClientId || DEFAULT_CONFIG.googleClientId,
-              geminiApiKey: saved.config.geminiApiKey || '',
-            };
-          }
-          if (saved.googleAccessToken) {
-            googleAccessToken = saved.googleAccessToken;
-            tokenExpiresAt = saved.tokenExpiresAt || 0;
-            lastTokenRefreshAt = saved.lastTokenRefreshAt || 0;
-          }
-          if (Array.isArray(saved.availableCalendars)) {
-            availableCalendars = saved.availableCalendars;
-          }
-          if (Array.isArray(saved.taskListMetadata) && saved.taskListMetadata.length > 0) {
-            taskListMetadata = saved.taskListMetadata;
-          }
-          if (Array.isArray(saved.eventsData) && saved.eventsData.length > 0) {
-            eventsData = saved.eventsData.map(ev => ({
-              ...ev,
-              start: new Date(ev.start),
-              end: new Date(ev.end),
-            }));
-            hasCachedData = true;
-          }
-          if (Array.isArray(saved.holidayEventsData) && saved.holidayEventsData.length > 0) {
-            holidayEventsData = saved.holidayEventsData.map(ev => ({
-              ...ev,
-              start: new Date(ev.start),
-              end: new Date(ev.end),
-            }));
-          }
-          if (saved.tasksByList) {
-            tasksByList = { ...tasksByList, ...saved.tasksByList };
-            hasCachedData = true;
-          }
+        if (!raw) return false;
+        const parsed = JSON.parse(raw);
+
+        if (parsed.config) {
+          appConfig = { ...DEFAULT_CONFIG, ...parsed.config };
         }
-      } catch (err) {
-        console.warn('Could not restore persistent state:', err);
+        if (!appConfig.googleClientId) {
+          appConfig.googleClientId = DEFAULT_CONFIG.googleClientId;
+        }
+        if (Array.isArray(parsed.availableCalendars)) {
+          availableCalendars = parsed.availableCalendars;
+          populateCalendarMappingDropdowns();
+        }
+        if (Array.isArray(parsed.taskListMetadata) && parsed.taskListMetadata.length > 0) {
+          taskListMetadata = parsed.taskListMetadata;
+        }
+        if (parsed.tasksByList && typeof parsed.tasksByList === 'object') {
+          tasksByList = parsed.tasksByList;
+        }
+        if (Array.isArray(parsed.eventsData) && parsed.eventsData.length > 0) {
+          eventsData = parsed.eventsData.map(ev => ({
+            ...ev,
+            start: new Date(ev.start),
+            end: new Date(ev.end),
+          }));
+        }
+        if (Array.isArray(parsed.holidayEventsData) && parsed.holidayEventsData.length > 0) {
+          holidayEventsData = parsed.holidayEventsData.map(ev => ({
+            ...ev,
+            start: new Date(ev.start),
+            end: new Date(ev.end),
+          }));
+        }
+        if (parsed.googleAccessToken && parsed.tokenExpiresAt && Date.now() < parsed.tokenExpiresAt - 30000) {
+          googleAccessToken = parsed.googleAccessToken;
+          tokenExpiresAt = parsed.tokenExpiresAt;
+        }
+        return eventsData.length > 0 || Object.keys(tasksByList).length > 0;
+      } catch (e) {
+        console.warn('Unable to load persisted dashboard state:', e);
+        return false;
       }
-      syncConfigInputs();
-      populateCalendarMappingDropdowns();
-      return hasCachedData;
     }
 
     function savePersistentState() {
       try {
         const payload = {
           config: appConfig,
-          googleAccessToken,
-          tokenExpiresAt,
-          lastTokenRefreshAt,
           availableCalendars,
           taskListMetadata,
+          tasksByList,
           eventsData: eventsData.map(ev => ({
             ...ev,
             start: ev.start instanceof Date ? ev.start.toISOString() : ev.start,
@@ -781,90 +773,123 @@
             start: ev.start instanceof Date ? ev.start.toISOString() : ev.start,
             end: ev.end instanceof Date ? ev.end.toISOString() : ev.end,
           })),
-          tasksByList,
+          googleAccessToken,
+          tokenExpiresAt,
+          savedAt: Date.now(),
         };
         localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
-      } catch (err) {
-        console.warn('Failed to save persistent state:', err);
+      } catch (e) {
+        console.warn('Unable to save persisted dashboard state:', e);
       }
     }
 
+    /**
+     * ============================================================================
+     * EVENT LISTENERS & TOUCH SWIPE NAVIGATION
+     * ============================================================================
+     */
     function bindUIEventListeners() {
-      const bindClick = (id, handler) => {
-        const el = document.getElementById(id);
-        if (el) {
-          el.addEventListener('click', (e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            recordUserActivity();
-            handler(e);
-          });
-        }
-      };
+      ['pointerdown', 'touchstart', 'keydown', 'wheel'].forEach(evtName => {
+        document.addEventListener(evtName, recordUserActivity, { passive: true });
+      });
 
-      // Settings drawer controls
-      bindClick('btn-open-settings', () => toggleSettingsModal(true));
-      bindClick('btn-close-settings-x', () => toggleSettingsModal(false));
-      bindClick('btn-cancel-settings', () => toggleSettingsModal(false));
-      bindClick('btn-save-settings', saveSettings);
-      bindClick('btn-connect-google', () => initiateGoogleSignIn(false));
-      bindClick('btn-reset-demo', resetToDemoData);
+      document.getElementById('btn-open-settings').addEventListener('click', (e) => {
+        e.stopPropagation();
+        recordUserActivity();
+        toggleSettingsModal(true);
+      });
+      document.getElementById('btn-close-settings-x').addEventListener('click', () => toggleSettingsModal(false));
+      document.getElementById('btn-cancel-settings').addEventListener('click', () => toggleSettingsModal(false));
+      document.getElementById('btn-save-settings').addEventListener('click', saveSettings);
+      document.getElementById('btn-connect-google').addEventListener('click', () => initiateGoogleSignIn(false));
+      document.getElementById('btn-reset-demo').addEventListener('click', resetToDemoData);
 
-      // Sync pill click
-      bindClick('calendar-sync-badge', () => {
-        if (googleAccessToken && Date.now() < tokenExpiresAt - 60000) {
-          showToast('Syncing Google Calendar, Holidays & Tasks...');
+      document.getElementById('calendar-sync-badge').addEventListener('click', () => {
+        recordUserActivity();
+        if (googleAccessToken && Date.now() < tokenExpiresAt - 30000) {
           fetchLiveGoogleData();
+          showToast('Refreshing Google Calendar, Holidays & Tasks...');
         } else {
           initiateGoogleSignIn(false);
         }
       });
 
-      // Period navigation & view switcher
-      bindClick('btn-nav-prev', () => navigateCalendarPeriod(-1));
-      bindClick('btn-nav-next', () => navigateCalendarPeriod(1));
-      bindClick('btn-nav-today', () => {
-        anchorDate = startOfDay(new Date());
-        previousViewContext = null;
-        renderCalendarViewport();
-        updateIdlePillVisibility();
+      document.getElementById('idle-reset-pill').addEventListener('click', () => {
+        resetToDefaultHomeView(true);
       });
-      bindClick('btn-back-view', () => {
+
+      // View Switchers (3 Days Default | 1 Day | Week | Month)
+      document.getElementById('btn-view-3day').addEventListener('click', () => {
+        recordUserActivity();
+        switchCalendarView('3day');
+      });
+      document.getElementById('btn-view-1day').addEventListener('click', () => {
+        recordUserActivity();
+        switchCalendarView('1day');
+      });
+      document.getElementById('btn-view-week').addEventListener('click', () => {
+        recordUserActivity();
+        switchCalendarView('week');
+      });
+      document.getElementById('btn-view-month').addEventListener('click', () => {
+        recordUserActivity();
+        switchCalendarView('month');
+      });
+
+      // Back button when drilled into 1-Day view from Week or Month
+      document.getElementById('btn-back-view').addEventListener('click', () => {
+        recordUserActivity();
         if (previousViewContext) {
           appConfig.calendarView = previousViewContext.view;
-          anchorDate = startOfDay(previousViewContext.anchorDate);
+          anchorDate = new Date(previousViewContext.anchorDate);
           previousViewContext = null;
           renderCalendarViewport();
           updateIdlePillVisibility();
         }
       });
 
-      bindClick('btn-view-3day', () => switchCalendarView('3day'));
-      bindClick('btn-view-1day', () => switchCalendarView('1day'));
-      bindClick('btn-view-week', () => switchCalendarView('week'));
-      bindClick('btn-view-month', () => switchCalendarView('month'));
-      bindClick('idle-reset-pill', () => resetToDefaultHomeView(true));
-
-      // Quick add buttons & modal close
-      bindClick('btn-quick-add-event', () => openEventEditorModal(null, toIsoDate(anchorDate), 16));
-      bindClick('btn-quick-add-task', () => openQuickTaskModal());
-      bindClick('btn-close-quick-modal', closeQuickModal);
-
-      // Voice controls
-      bindClick('voice-mic-btn', toggleVoiceRecognition);
-      bindClick('btn-voice-done', finalizeVoiceSessionNow);
-
-      // Global touch/click activity tracker
-      ['pointerdown', 'touchstart', 'keydown'].forEach((evtName) => {
-        document.addEventListener(evtName, () => {
-          recordUserActivity();
-        }, { passive: true });
+      // Previous / Today / Next Period Buttons
+      document.getElementById('btn-nav-prev').addEventListener('click', () => {
+        recordUserActivity();
+        navigateCalendarPeriod(-1);
+      });
+      document.getElementById('btn-nav-next').addEventListener('click', () => {
+        recordUserActivity();
+        navigateCalendarPeriod(1);
+      });
+      document.getElementById('btn-nav-today').addEventListener('click', () => {
+        recordUserActivity();
+        anchorDate = startOfDay(new Date());
+        previousViewContext = null;
+        renderCalendarViewport();
+        updateIdlePillVisibility();
       });
 
-      // Keyboard shortcuts ('S' for Settings, ArrowLeft/Right for period nav, 'Escape' to close modals)
+      // Quick-Add Buttons & Modals
+      document.getElementById('btn-quick-add-event').addEventListener('click', () => {
+        recordUserActivity();
+        openEventEditorModal(null, toIsoDate(anchorDate), 16);
+      });
+      document.getElementById('btn-quick-add-task').addEventListener('click', () => {
+        recordUserActivity();
+        openQuickTaskModal();
+      });
+      document.getElementById('btn-close-quick-modal').addEventListener('click', closeQuickModal);
+
+      // Voice Command Microphone
+      document.getElementById('voice-mic-btn').addEventListener('click', () => {
+        recordUserActivity();
+        toggleVoiceRecognition();
+      });
+      document.getElementById('btn-voice-done').addEventListener('click', () => {
+        recordUserActivity();
+        finalizeVoiceSessionNow();
+      });
+
+      // Keyboard Shortcuts
       document.addEventListener('keydown', (e) => {
-        const tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : '';
-        if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+        const activeTag = document.activeElement ? document.activeElement.tagName.toLowerCase() : '';
+        if (activeTag === 'input' || activeTag === 'select' || activeTag === 'textarea') return;
         if (e.key === 's' || e.key === 'S') {
           toggleSettingsModal(true);
         } else if (e.key === 'ArrowLeft') {
@@ -878,28 +903,26 @@
       });
     }
 
+    /**
+     * Left/right swipe gesture on calendar area to navigate dates on Surface Pro touchscreen
+     */
     function bindCalendarSwipeGestures() {
       const zone = document.getElementById('calendar-swipe-zone');
       if (!zone) return;
-
-      let startX = 0;
-      let startY = 0;
-      let tracking = false;
+      let touchStartX = 0;
+      let touchStartY = 0;
 
       zone.addEventListener('touchstart', (e) => {
-        if (e.touches.length !== 1) return;
-        startX = e.touches[0].clientX;
-        startY = e.touches[0].clientY;
-        tracking = true;
+        if (e.touches && e.touches.length === 1) {
+          touchStartX = e.touches[0].clientX;
+          touchStartY = e.touches[0].clientY;
+        }
       }, { passive: true });
 
       zone.addEventListener('touchend', (e) => {
-        if (!tracking || e.changedTouches.length === 0) return;
-        tracking = false;
-        const dx = e.changedTouches[0].clientX - startX;
-        const dy = e.changedTouches[0].clientY - startY;
-
-        // Require clear horizontal swipe (> 65px) and mostly horizontal angle so vertical scrolling is untouched
+        if (!e.changedTouches || e.changedTouches.length !== 1) return;
+        const dx = e.changedTouches[0].clientX - touchStartX;
+        const dy = e.changedTouches[0].clientY - touchStartY;
         if (Math.abs(dx) > 65 && Math.abs(dx) > Math.abs(dy) * 1.6) {
           recordUserActivity();
           if (dx < 0) {
@@ -909,6 +932,36 @@
           }
         }
       }, { passive: true });
+    }
+
+    /**
+     * Recomputes dynamic 6 AM – 10 PM zoom fit whenever the calendar viewport resizes
+     */
+    function initTimelineResizeObserver() {
+      const recalculateZoom = () => {
+        const view = appConfig.calendarView || '3day';
+        if (view !== '1day' && view !== '3day') return;
+        const scrollBody = document.getElementById('timeline-scroll-body');
+        if (!scrollBody) return;
+        const measuredHeight = scrollBody.clientHeight;
+        if (measuredHeight > 120) {
+          const idealHourHeight = Math.max(30, Math.floor(measuredHeight / FOCUS_SPAN_HOURS));
+          if (Math.abs(idealHourHeight - currentTimelineHourHeight) >= 2) {
+            renderCalendarViewport();
+          }
+        }
+      };
+
+      if ('ResizeObserver' in window) {
+        const viewportEl = document.getElementById('calendar-viewport');
+        if (viewportEl) {
+          timelineResizeObserver = new ResizeObserver(() => {
+            requestAnimationFrame(recalculateZoom);
+          });
+          timelineResizeObserver.observe(viewportEl);
+        }
+      }
+      window.addEventListener('resize', recalculateZoom, { passive: true });
     }
 
     /**
@@ -1691,9 +1744,8 @@
       });
 
       const bannerRowsHtml = bannerLanes.length === 0
-        ? `<div class="col-span-${numDays} px-3 py-1 text-[11px] font-medium text-slate-400 dark:text-slate-500">No all-day events or holidays</div>`
+        ? `<div class="px-3 py-1 text-[11px] font-medium text-slate-400 dark:text-slate-500">No all-day events or holidays</div>`
         : bannerLanes.map(lane => {
-            // Render a grid row of `numDays` columns with spanned blocks
             const rowCells = [];
             let c = 0;
             while (c < numDays) {
@@ -1701,36 +1753,44 @@
               if (item) {
                 const span = item.endCol - item.startCol + 1;
                 const cat = FAMILY_CATEGORIES[item.ev.category] || FAMILY_CATEGORIES.family;
-                const continuesLeft = startOfDay(item.ev.start) < rangeStart;
-                const continuesRight = startOfDay(item.ev.end) > startOfDay(days[numDays - 1]);
-                const iconPrefix = item.ev.isHoliday ? '🇺🇸 ' : (span > 1 ? '📅 ' : '');
-
+                const icon = item.ev.isHoliday ? '🇺🇸 ' : (span > 1 ? '↔ ' : '');
                 rowCells.push(`
-                  <div style="grid-column: span ${span} / span ${span};" data-event-id="${escapeHtml(item.ev.id)}" class="timeline-ev-item my-0.5 mx-1 px-2.5 py-1 border ${cat.badge} ${continuesLeft ? 'rounded-l-none border-l-0' : 'rounded-l-lg'} ${continuesRight ? 'rounded-r-none border-r-0' : 'rounded-r-lg'} text-xs xl:text-sm font-bold shadow-xs cursor-pointer active:scale-[0.99] transition flex items-center justify-between gap-1">
-                    <span class="event-title-wrap">${iconPrefix}${escapeHtml(item.ev.title)}</span>
-                    ${span > 1 ? `<span class="text-[10px] font-mono opacity-75 shrink-0">${span}d</span>` : ''}
+                  <div style="grid-column: span ${span};" data-event-id="${escapeHtml(item.ev.id)}" class="timeline-ev-item mx-1 my-0.5 px-2.5 py-1 rounded-lg border-l-4 border ${cat.block} text-xs xl:text-sm font-bold truncate cursor-pointer active:scale-[0.99] transition">
+                    ${icon}${escapeHtml(item.ev.title)}
                   </div>
                 `);
                 c += span;
               } else {
-                rowCells.push(`<div class="border-l border-slate-200/60 dark:border-slate-800/60"></div>`);
-                c++;
+                rowCells.push(`<div></div>`);
+                c += 1;
               }
             }
             return `<div class="grid" style="grid-template-columns: repeat(${numDays}, minmax(0, 1fr));">${rowCells.join('')}</div>`;
           }).join('');
 
-      // 3. Scrollable Hourly Timeline Grid (6:00 AM – 10:00 PM)
-      const totalHours = TIMELINE_END_HOUR - TIMELINE_START_HOUR;
-      const totalGridHeight = totalHours * HOUR_HEIGHT_PX;
+      // 3. Scrollable Full 24-Hour Timeline Grid (Auto-zoomed so 6:00 AM – 10:00 PM fits in 1-Day & 3-Day views)
+      const isZoomFitView = numDays === 1 || numDays === 3;
+      const existingScrollBody = document.getElementById('timeline-scroll-body');
+      const availableBodyHeight = existingScrollBody && existingScrollBody.clientHeight > 120
+        ? existingScrollBody.clientHeight
+        : Math.max(480, window.innerHeight - 235);
 
-      // Hour labels column
+      const hourHeightPx = isZoomFitView
+        ? Math.max(30, Math.floor(availableBodyHeight / FOCUS_SPAN_HOURS))
+        : DEFAULT_HOUR_HEIGHT_PX;
+      currentTimelineHourHeight = hourHeightPx;
+
+      const totalHours = FULL_DAY_END_HOUR - FULL_DAY_START_HOUR;
+      const totalGridHeight = totalHours * hourHeightPx;
+
+      // Hour labels column (12 AM – 11 PM, highlighting 6 AM – 10 PM daytime window)
       let hourLabelsHtml = '';
-      for (let h = TIMELINE_START_HOUR; h < TIMELINE_END_HOUR; h++) {
+      for (let h = FULL_DAY_START_HOUR; h < FULL_DAY_END_HOUR; h++) {
         const ampm = h >= 12 ? 'PM' : 'AM';
         const hr12 = h % 12 || 12;
+        const isDaytime = h >= FOCUS_START_HOUR && h < FOCUS_END_HOUR;
         hourLabelsHtml += `
-          <div style="height: ${HOUR_HEIGHT_PX}px;" class="pr-2 text-right font-mono text-[11px] xl:text-xs font-bold text-slate-400 dark:text-slate-500 -mt-2 select-none">
+          <div style="height: ${hourHeightPx}px;" class="pr-2 text-right font-mono text-[11px] xl:text-xs font-bold ${isDaytime ? 'text-slate-600 dark:text-slate-300' : 'text-slate-400/75 dark:text-slate-600'} ${h === 0 ? 'pt-0.5' : '-mt-2'} select-none">
             ${hr12} ${ampm}
           </div>
         `;
@@ -1744,9 +1804,10 @@
 
         // Background hour click slots
         let slotsHtml = '';
-        for (let h = TIMELINE_START_HOUR; h < TIMELINE_END_HOUR; h++) {
+        for (let h = FULL_DAY_START_HOUR; h < FULL_DAY_END_HOUR; h++) {
+          const isOffHours = h < FOCUS_START_HOUR || h >= FOCUS_END_HOUR;
           slotsHtml += `
-            <div data-slot-date="${isoDate}" data-slot-hour="${h}" style="height: ${HOUR_HEIGHT_PX}px;" title="Tap to schedule at ${h % 12 || 12}:00 ${h >= 12 ? 'PM' : 'AM'}" class="timeline-empty-slot border-b border-slate-200/75 dark:border-slate-800/80 hover:bg-blue-50/50 dark:hover:bg-blue-950/25 transition cursor-pointer"></div>
+            <div data-slot-date="${isoDate}" data-slot-hour="${h}" style="height: ${hourHeightPx}px;" title="Tap to schedule at ${h % 12 || 12}:00 ${h >= 12 ? 'PM' : 'AM'}" class="timeline-empty-slot border-b ${h === FOCUS_START_HOUR || h === FOCUS_END_HOUR ? 'border-slate-300 dark:border-slate-700' : 'border-slate-200/75 dark:border-slate-800/80'} ${isOffHours ? 'bg-slate-100/45 dark:bg-slate-900/35' : ''} hover:bg-blue-50/50 dark:hover:bg-blue-950/25 transition cursor-pointer"></div>
           `;
         }
 
@@ -1759,19 +1820,20 @@
           })
           .sort((a, b) => a.start - b.start || (b.end - b.start) - (a.end - a.start));
 
-        const positionedBlocks = computeOverlappingEventLayout(dayTimedEvents);
+        const positionedBlocks = computeOverlappingEventLayout(dayTimedEvents, hourHeightPx);
 
         const eventsLayerHtml = positionedBlocks.map(({ ev, topPx, heightPx, leftPct, widthPct }) => {
           const cat = FAMILY_CATEGORIES[ev.category] || FAMILY_CATEGORIES.family;
           const timeStr = `${formatShortTime(ev.start)}–${formatShortTime(ev.end)}`;
-          const compact = heightPx < 44;
+          const compact = heightPx < 42;
 
           return `
-            <div data-event-id="${escapeHtml(ev.id)}" style="top: ${topPx}px; height: ${heightPx}px; left: calc(${leftPct}% + 2px); width: calc(${widthPct}% - 4px);" class="timeline-ev-item absolute rounded-xl border-l-4 border ${cat.block} px-2 py-1 shadow-sm overflow-hidden cursor-pointer active:scale-[0.99] transition z-10">
-              <div class="font-bold ${compact ? 'text-xs leading-tight' : 'text-xs xl:text-sm leading-snug'} event-title-wrap">
-                ${escapeHtml(ev.title)}
-              </div>
-              ${!compact ? `<div class="font-mono text-[11px] font-semibold opacity-80 truncate">${timeStr}${ev.location ? ' · ' + escapeHtml(ev.location) : ''}</div>` : ''}
+            <div data-event-id="${escapeHtml(ev.id)}" style="top: ${topPx}px; height: ${heightPx}px; left: calc(${leftPct}% + 2px); width: calc(${widthPct}% - 4px);" class="timeline-ev-item absolute rounded-xl border-l-4 border ${cat.block} px-2 ${compact ? 'py-0.5 flex items-center gap-1.5' : 'py-1'} shadow-sm overflow-hidden cursor-pointer active:scale-[0.99] transition z-10">
+              ${compact
+                ? `<span class="font-mono text-[11px] font-extrabold opacity-85 shrink-0">${formatShortTime(ev.start)}</span><span class="font-bold text-xs xl:text-sm truncate">${escapeHtml(ev.title)}</span>`
+                : `<div class="font-bold text-xs xl:text-sm leading-snug event-title-wrap">${escapeHtml(ev.title)}</div>
+                   <div class="font-mono text-[11px] font-semibold opacity-80 truncate">${timeStr}${ev.location ? ' · ' + escapeHtml(ev.location) : ''}</div>`
+              }
             </div>
           `;
         }).join('');
@@ -1780,10 +1842,10 @@
         let nowLineHtml = '';
         if (isToday) {
           const nowMins = now.getHours() * 60 + now.getMinutes();
-          const startMins = TIMELINE_START_HOUR * 60;
-          const endMins = TIMELINE_END_HOUR * 60;
+          const startMins = FULL_DAY_START_HOUR * 60;
+          const endMins = FULL_DAY_END_HOUR * 60;
           if (nowMins >= startMins && nowMins <= endMins) {
-            const topNowPx = ((nowMins - startMins) / 60) * HOUR_HEIGHT_PX;
+            const topNowPx = ((nowMins - startMins) / 60) * hourHeightPx;
             nowLineHtml = `
               <div style="top: ${topNowPx}px;" class="absolute left-0 right-0 z-20 pointer-events-none flex items-center">
                 <span class="w-2.5 h-2.5 rounded-full bg-rose-600 -ml-1.5 shadow"></span>
@@ -1825,20 +1887,27 @@
           </div>
         </div>
 
-        <!-- Scrollable Hourly Timeline Body -->
+        <!-- Scrollable Full 24-Hour Timeline Body (Starts at 6:00 AM, zoomed to show 6:00 AM – 10:00 PM) -->
         <div id="timeline-scroll-body" class="flex-1 overflow-y-auto kiosk-scroll border-x border-b border-slate-200 dark:border-slate-800 rounded-b-xl">
-          <div class="grid pt-2" style="grid-template-columns: 58px repeat(${numDays}, minmax(0, 1fr));">
+          <div class="grid" style="grid-template-columns: 58px repeat(${numDays}, minmax(0, 1fr));">
             <div>${hourLabelsHtml}</div>
             ${dayColumnsHtml}
           </div>
         </div>
       `;
 
-      // Auto-scroll timeline to current time (minus 1 hour context) or 7:30 AM
+      // Measure exact rendered scroll container height on first render and position cleanly at 6:00 AM
       const scrollBody = document.getElementById('timeline-scroll-body');
       if (scrollBody) {
-        const targetHour = Math.max(TIMELINE_START_HOUR, Math.min(TIMELINE_END_HOUR - 4, now.getHours() - 1));
-        scrollBody.scrollTop = (targetHour - TIMELINE_START_HOUR) * HOUR_HEIGHT_PX;
+        const realHeight = scrollBody.clientHeight;
+        if (isZoomFitView && realHeight > 120) {
+          const exactHourHeight = Math.max(30, Math.floor(realHeight / FOCUS_SPAN_HOURS));
+          if (Math.abs(exactHourHeight - hourHeightPx) >= 2) {
+            requestAnimationFrame(() => renderTimelineView(startDay, numDays));
+            return;
+          }
+        }
+        scrollBody.scrollTop = FOCUS_START_HOUR * hourHeightPx;
       }
 
       // Attach listeners for clicking events, empty slots, and week day headers
@@ -1874,9 +1943,9 @@
     /**
      * Google Calendar side-by-side overlap layout solver for a single day's timed events
      */
-    function computeOverlappingEventLayout(dayEvents) {
-      const startMins = TIMELINE_START_HOUR * 60;
-      const endMins = TIMELINE_END_HOUR * 60;
+    function computeOverlappingEventLayout(dayEvents, hourHeightPx = DEFAULT_HOUR_HEIGHT_PX) {
+      const startMins = FULL_DAY_START_HOUR * 60;
+      const endMins = FULL_DAY_END_HOUR * 60;
 
       const items = dayEvents.map(ev => {
         const sMin = Math.max(startMins, ev.start.getHours() * 60 + ev.start.getMinutes());
@@ -1886,8 +1955,8 @@
           ev,
           sMin,
           eMin,
-          topPx: ((sMin - startMins) / 60) * HOUR_HEIGHT_PX,
-          heightPx: Math.max(28, ((eMin - sMin) / 60) * HOUR_HEIGHT_PX - 2),
+          topPx: ((sMin - startMins) / 60) * hourHeightPx,
+          heightPx: Math.max(24, ((eMin - sMin) / 60) * hourHeightPx - 2),
           col: 0,
           totalCols: 1,
         };
